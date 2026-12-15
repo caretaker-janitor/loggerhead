@@ -33,6 +33,7 @@ struct ChangelogTemplate {
     nick: String,
     fileview_active: bool,
     url_prefix: String,
+    static_prefix: String,
     served_url: String,
     // page-specific
     last_revno: String,
@@ -267,6 +268,7 @@ async fn render(
         nick: data.nick,
         fileview_active: false,
         url_prefix: state.url_prefix.clone(),
+        static_prefix: state.static_prefix.clone(),
         served_url: state.root.clone(),
         last_revno: data.start_revno,
         end_revno: data.end_revno,

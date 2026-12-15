@@ -26,6 +26,7 @@ struct SearchTemplate {
     nick: String,
     fileview_active: bool,
     url_prefix: String,
+    static_prefix: String,
     // page
     query: String,
     /// True iff the `breezy.plugins.search` plugin is importable AND the
@@ -96,6 +97,7 @@ pub async fn show(
         nick,
         fileview_active: false,
         url_prefix: state.url_prefix.clone(),
+        static_prefix: state.static_prefix.clone(),
         query,
         available,
         results,

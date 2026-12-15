@@ -39,6 +39,7 @@ struct RevisionTemplate {
     nick: String,
     fileview_active: bool,
     url_prefix: String,
+    static_prefix: String,
     // page-specific
     revno: String,
     revid_hex: String,
@@ -257,6 +258,7 @@ async fn render(state: Arc<AppState>, idref: String, q: RevisionQuery) -> AppRes
         nick,
         fileview_active: false,
         url_prefix: state.url_prefix.clone(),
+        static_prefix: state.static_prefix.clone(),
         revno: change.revno,
         revid_hex: String::from_utf8_lossy(change.revid.as_bytes()).into_owned(),
         author: hide_email(&change.committer),

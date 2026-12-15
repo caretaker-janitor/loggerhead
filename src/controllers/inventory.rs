@@ -53,6 +53,7 @@ struct InventoryTemplate {
     nick: String,
     fileview_active: bool,
     url_prefix: String,
+    static_prefix: String,
     // page
     revno: String,
     revid_hex: String,
@@ -339,6 +340,7 @@ async fn render(
         nick,
         fileview_active: true,
         url_prefix: state_for_tmpl.url_prefix.clone(),
+        static_prefix: state_for_tmpl.static_prefix.clone(),
         revno,
         revid_hex,
         path: normalized,

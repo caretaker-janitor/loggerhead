@@ -21,6 +21,7 @@ struct AnnotateTemplate {
     nick: String,
     fileview_active: bool,
     url_prefix: String,
+    static_prefix: String,
     // page
     revno: String,
     path: String,
@@ -46,6 +47,7 @@ pub async fn show(
     }
     let path_for_task = path_norm.clone();
     let url_prefix = state.url_prefix.clone();
+    let static_prefix = state.static_prefix.clone();
 
     let (nick, annotated, revno) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let branch = open_branch(&state.root)?;
@@ -99,6 +101,7 @@ pub async fn show(
         nick,
         fileview_active: true,
         url_prefix,
+        static_prefix,
         revno,
         path: path_norm,
         lines: annotated,

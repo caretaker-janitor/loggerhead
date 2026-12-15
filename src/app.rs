@@ -17,7 +17,7 @@ use breezyshim::revisionid::RevisionId;
 
 use crate::cache::RevInfoDiskCache;
 use crate::history::WholeHistory;
-use crate::util::errors::AppError;
+use crate::util::errors::{AppError, ErrorPage};
 
 /// Shared application state handed to every handler.
 pub struct AppState {
@@ -31,6 +31,9 @@ pub struct AppState {
     /// template-facing link computed by a controller is prefixed with
     /// this so that output works behind an additional mount point.
     pub url_prefix: String,
+    /// URL path under which the static files are linked, as
+    /// `{static_prefix}css/...`, separate from `url_prefix`.
+    pub static_prefix: String,
     /// Whether `root` is a single branch or a directory of branches.
     /// Only meaningful on the top-level AppState; the per-branch
     /// AppState created for each nested directory mount is always
@@ -52,6 +55,7 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         root: String,
         disk_cache: Option<Arc<RevInfoDiskCache>>,
@@ -60,11 +64,13 @@ impl AppState {
         user_dirs: bool,
         trunk_dir: Option<String>,
         url_prefix: String,
+        static_prefix: String,
     ) -> Self {
         let serve_mode = detect_serve_mode(&root, user_dirs, trunk_dir);
         Self {
             root,
             url_prefix,
+            static_prefix,
             serve_mode,
             whole_history_cache: Cache::new(10),
             disk_cache,
@@ -81,6 +87,7 @@ impl AppState {
         Self {
             root,
             url_prefix: format!("{}/{name}", parent.url_prefix),
+            static_prefix: parent.static_prefix.clone(),
             serve_mode: ServeMode::Branch,
             whole_history_cache: Cache::new(10),
             disk_cache: parent.disk_cache.clone(),
@@ -278,14 +285,36 @@ pub fn detect_serve_mode(root: &str, user_dirs: bool, trunk_dir: Option<String>)
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    match &state.serve_mode {
+    let static_prefix = state.static_prefix.clone();
+    let router = match &state.serve_mode {
         ServeMode::Directory => build_directory_router(state),
         ServeMode::Branch => build_branch_router(state),
         ServeMode::UserDirs { trunk_dir } => {
             let trunk = trunk_dir.clone();
             build_user_dirs_router(state, trunk)
         }
+    };
+    router.layer(axum::middleware::map_response_with_state(
+        static_prefix,
+        render_error_page,
+    ))
+}
+
+/// Render the `ErrorPage` that an `AppError` response carries as HTML,
+/// linking the static files under `static_prefix`.
+async fn render_error_page(State(static_prefix): State<String>, mut res: Response) -> Response {
+    if let Some(page) = res.extensions().get::<ErrorPage>().cloned() {
+        if let Ok(body) = page.render(&static_prefix) {
+            let headers = res.headers_mut();
+            headers.remove(header::CONTENT_LENGTH);
+            headers.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            *res.body_mut() = axum::body::Body::from(body);
+        }
     }
+    res
 }
 
 fn build_directory_router(state: Arc<AppState>) -> Router {
@@ -297,7 +326,10 @@ fn build_directory_router(state: Arc<AppState>) -> Router {
         .with_state(state.clone());
     let mut router: Router<()> = top
         .nest_service("/static", ServeDir::new(&static_dir))
-        .route("/favicon.ico", get(favicon_redirect));
+        .route(
+            "/favicon.ico",
+            get(favicon_redirect).with_state(state.static_prefix.clone()),
+        );
     // Discover branches once at startup and mount each under /<name>.
     // New branches added to the directory after startup will 404 until
     // the server restarts — acceptable for a loggerhead deployment.
@@ -328,7 +360,10 @@ fn build_user_dirs_router(state: Arc<AppState>, trunk_dir: Option<String>) -> Ro
         .with_state(state.clone());
     let mut router: Router<()> = top
         .nest_service("/static", ServeDir::new(&static_dir))
-        .route("/favicon.ico", get(favicon_redirect));
+        .route(
+            "/favicon.ico",
+            get(favicon_redirect).with_state(state.static_prefix.clone()),
+        );
 
     // ~user/branch branches. Each user directory under <root> holds
     // branches; each branch is mounted at /~<user>/<branch>/.
@@ -357,6 +392,7 @@ fn build_user_dirs_router(state: Arc<AppState>, trunk_dir: Option<String>) -> Ro
             let child_state = Arc::new(AppState {
                 root: child_root,
                 url_prefix: format!("{}{nested_prefix}", state.url_prefix),
+                static_prefix: state.static_prefix.clone(),
                 serve_mode: ServeMode::Branch,
                 whole_history_cache: Cache::new(10),
                 disk_cache: state.disk_cache.clone(),
@@ -417,17 +453,21 @@ fn list_subdirs(root: &str) -> Vec<String> {
 
 fn build_branch_router(state: Arc<AppState>) -> Router {
     let static_dir = state.static_dir.clone();
+    let static_prefix = state.static_prefix.clone();
     build_branch_router_inner(state)
         .nest_service("/static", ServeDir::new(&static_dir))
-        .route("/favicon.ico", get(favicon_redirect))
+        .route(
+            "/favicon.ico",
+            get(favicon_redirect).with_state(static_prefix),
+        )
         .layer(TraceLayer::new_for_http())
 }
 
 /// Redirect `/favicon.ico` to the static asset so browsers that request
 /// the conventional path don't hit a 404. Matches Python loggerhead's
 /// top-level `favicon_app` handler.
-async fn favicon_redirect() -> Redirect {
-    Redirect::permanent("/static/images/favicon.ico")
+async fn favicon_redirect(State(static_prefix): State<String>) -> Redirect {
+    Redirect::permanent(&format!("{static_prefix}images/favicon.ico"))
 }
 
 /// Per-branch routes, without the top-level `/static` mount or tracing
@@ -484,4 +524,37 @@ fn build_branch_router_inner(state: Arc<AppState>) -> Router {
             http_serve_layer,
         ))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn favicon_redirects_under_static_prefix() {
+        breezyshim::init();
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            tmp.path().to_string_lossy().into_owned(),
+            None,
+            false,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("static"),
+            false,
+            None,
+            "/bzr".to_string(),
+            "/assets/".to_string(),
+        );
+        let router = Router::new().nest("/bzr", build_router(Arc::new(state)));
+        let req = Request::builder()
+            .uri("/bzr/favicon.ico")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/assets/images/favicon.ico"
+        );
+    }
 }
